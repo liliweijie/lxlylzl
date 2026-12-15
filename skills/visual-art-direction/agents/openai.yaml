@@ -1,0 +1,4 @@
+interface:
+  display_name: "视觉美术指导"
+  short_description: "为生图和改图安排视觉主次，识别多余装饰与结构错误，按参考图校准审美取舍"
+  default_prompt: "用 $visual-art-direction 审看这张图，指出第一眼看到什么、哪些元素值得保留，以及最需要修正的一处。"

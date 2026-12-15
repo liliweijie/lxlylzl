@@ -1,0 +1,3 @@
+{"id":"demo-01","scope":"通勤产品主图","source":"positive","feedback":"这张一眼就看懂怎么拿。","action":"让提手与背景分开，保留抓握的负形。","exception":"材料特写可以不展示完整用法。","check":"缩小后能辨认手握在哪里。","status":"example"}
+{"id":"demo-02","scope":"静物广告","source":"negative","feedback":"左上亮斑总把我拉走。","action":"降低左上角的局部反差，保留主体曲面的反光。","exception":"若亮斑承担故事线索则重新判断。","check":"第一眼先看到瓶身，玻璃仍有体积。","status":"example"}
+{"id":"demo-03","scope":"节庆插画","source":"before-after","feedback":"后一张一样热闹，人物却清楚多了。","action":"让彩旗成组聚在两侧，主体轮廓附近减少细碎交叉。","exception":"群像中可以有多个叙事中心。","check":"缩小后先认出人物动作，再看到人群。","status":"example"}
