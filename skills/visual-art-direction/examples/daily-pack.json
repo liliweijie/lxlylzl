@@ -1,0 +1,1 @@
+{"kind":"原创草图","topic":"饮料广告","theme":"柠檬茶首屏","items":[{"ref":"example:A","description":"中心瓶身","traits":{"重心":"居中","色温":"偏冷"}},{"ref":"example:B","description":"偏左瓶身","traits":{"重心":"偏置","色温":"偏冷"}},{"ref":"example:C","description":"暖光中心瓶身","traits":{"重心":"居中","色温":"偏暖"}},{"ref":"example:D","description":"暖光偏左瓶身","traits":{"重心":"偏置","色温":"偏暖"}}]}
