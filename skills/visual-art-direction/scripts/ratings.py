@@ -69,7 +69,9 @@ def validate(pack):
         for axis, value in traits.items():
             check(axis in AXES and value in AXES[axis], f"无效特征 {axis}={value}")
     check(len({x["ref"] for x in items}) == 4, "同组引用重复，四格图需标明各自的位置")
-    check(set(pack) == {"topic", "theme", "kind", "items"}, "图组字段不匹配")
+    check(set(pack) in ({"topic", "theme", "kind", "items"}, {"topic", "theme", "kind", "items", "concept"}), "图组字段不匹配")
+    if "concept" in pack:
+        check(isinstance(pack["concept"], str) and pack["concept"].strip(), "概念不能为空")
 
 
 def register(db, day, pack):
@@ -172,7 +174,7 @@ def solve(matrix, values):
     return [row[-1] for row in rows]
 
 
-def train(db, topic):
+def train(db, topic, concept=None):
     """Fit a regularized within-day linear preference model, equally weighting each day."""
     n = len(AXES)
     gram = [[0.0] * n for _ in range(n)]
@@ -180,7 +182,8 @@ def train(db, topic):
     contrasts = defaultdict(list)
     total = compared = 0
     for day, raw in db.execute("SELECT day,content FROM packs ORDER BY day"):
-        if json.loads(raw)["topic"] != topic:
+        metadata = json.loads(raw)
+        if metadata["topic"] != topic or (concept and metadata.get("concept") != concept):
             continue
         items = [x for x in current(db, day)["items"] if x["score"] is not None]
         total += len(items)
@@ -224,7 +227,7 @@ def train(db, topic):
                              mean_gap=round(mean(diffs), 3), weight=round(w, 3),
                              linked=confounded, use=AXES[axis][int(w > 0)] if usable else None))
     evidence.sort(key=lambda x: -abs(x["weight"]))
-    return dict(topic=topic, scored=total, comparison_days=compared, evidence=evidence,
+    return dict(topic=topic, concept=concept, scored=total, comparison_days=compared, evidence=evidence,
                 suggest=[{x["axis"]: x["use"]} for x in evidence if x["use"]][:3])
 
 
@@ -334,12 +337,16 @@ def compare(db, trial_id, day, candidate, baseline):
                 caution="分差是观察结果，仍需检查其他变化和用户说明")
 
 
-def comparisons(db, topic):
+def comparisons(db, topic, concept=None):
     result = []
     for trial_id, day, a, b, rev in db.execute(
         "SELECT c.trial,c.day,c.candidate,c.baseline,c.revision FROM comparisons c "
         "JOIN trials t ON t.id=c.trial JOIN lessons l ON l.id=t.lesson "
         "WHERE l.topic=? ORDER BY c.id DESC LIMIT 12", (topic,)):
+        if concept:
+            raw = db.execute("SELECT content FROM packs WHERE day=?", (day,)).fetchone()
+            if not raw or json.loads(raw[0]).get("concept") != concept:
+                continue
         if rev == revision(db, day):
             pack = current(db, day)
             scores = {x["slot"]: x["score"] for x in pack["items"]}
@@ -348,18 +355,23 @@ def comparisons(db, topic):
     return result
 
 
-def guide(db, topic):
+def guide(db, topic, concept=None):
     rows = db.execute("SELECT result FROM models ORDER BY topic")
     profiles = [json.loads(row[0]) for row in rows]
+    check(not concept or topic, "指定概念时需同时指定题材")
     if not topic:
         return [dict(topic=p["topic"], scored=p["scored"], comparison_days=p["comparison_days"])
                 for p in profiles]
     model = next((p for p in profiles if p["topic"] == topic), None)
-    if not model:
-        model = train(db, topic)
+    if concept or not model:
+        model = train(db, topic, concept)
     active, blocked, stale = [], [], set()
     for key, in db.execute("SELECT id FROM lessons WHERE topic=? ORDER BY id DESC", (topic,)):
         state = lesson_state(db, key)
+        if concept:
+            raw = db.execute("SELECT content FROM packs WHERE day=?", (state["day"],)).fetchone()
+            if not raw or json.loads(raw[0]).get("concept") != concept:
+                continue
         if state["status"] == "停用":
             blocked.append(state)
         elif state["status"] == "原评分已变，需重读":
@@ -369,9 +381,12 @@ def guide(db, topic):
     active.sort(key=lambda s: s["status"] == "待验证")
     recent = db.execute("SELECT t.id,t.lesson,t.output,t.applied FROM trials t JOIN lessons l "
                         "ON t.lesson=l.id WHERE l.topic=? ORDER BY t.id DESC LIMIT 6", (topic,))
+    if concept:
+        allowed = {x["id"] for x in active + blocked}
+        recent = [row for row in recent if row[1] in allowed]
     return dict(lessons=active[:12], stop=blocked[:8], reread=sorted(stale - {s["day"] for s in active}),
                 recent_trials=[dict(trial=k, lesson=l, output=o, observed=a) for k,l,o,a in recent],
-                comparisons=comparisons(db, topic),
+                comparisons=comparisons(db, topic, concept),
                 model=model)
 
 
@@ -390,7 +405,9 @@ def main():
         elif name == "rate":
             cmd.add_argument("scores", help="如 '8 6 9 7' 或 'A8 C9.5'")
             cmd.add_argument("--note", action="append", default=[], help="如 'A=喜欢留白'")
-    sub.add_parser("guide").add_argument("topic", nargs="?")
+    guide_cmd = sub.add_parser("guide")
+    guide_cmd.add_argument("topic", nargs="?")
+    guide_cmd.add_argument("--concept", help="按传播概念筛选，如清凉感")
     trial_cmd = sub.add_parser("trial")
     trial_cmd.add_argument("lesson", type=int)
     trial_cmd.add_argument("output")
@@ -416,7 +433,7 @@ def main():
             else:
                 db.execute("BEGIN")
             if args.action == "guide":
-                result = guide(db, args.topic)
+                result = guide(db, args.topic, args.concept)
             elif args.action == "trial":
                 result = trial(db, args.lesson, args.output, args.applied)
             elif args.action == "compare":
