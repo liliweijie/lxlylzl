@@ -15,7 +15,7 @@ import unicodedata
 TZ = timezone(timedelta(hours=8))
 HOME = Path.home() / ".codex" / "visual-art-direction"
 SLOTS = "ABCD"
-KINDS = ("真实作品", "原创草图")
+KINDS = ("真实作品", "AI作品", "原创草图")
 AXES = {
     "重心": ("居中", "偏置"), "动线": ("平直", "斜向"),
     "留白": ("紧凑", "疏朗"), "层次": ("平面", "纵深"),
@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY, day TEXT NOT NULL,
     UNIQUE(day,revision,body));
 CREATE TABLE IF NOT EXISTS trials(id INTEGER PRIMARY KEY, lesson INTEGER NOT NULL,
     output TEXT NOT NULL, applied TEXT NOT NULL, created TEXT NOT NULL, UNIQUE(lesson,output));
+CREATE TABLE IF NOT EXISTS comparisons(id INTEGER PRIMARY KEY, trial INTEGER NOT NULL,
+    day TEXT NOT NULL, candidate TEXT NOT NULL, baseline TEXT NOT NULL, revision INTEGER NOT NULL,
+    UNIQUE(trial,day,candidate,baseline,revision));
 CREATE TABLE IF NOT EXISTS reactions(id INTEGER PRIMARY KEY, trial INTEGER NOT NULL,
     verdict TEXT NOT NULL, quote TEXT NOT NULL, changed TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS models(topic TEXT PRIMARY KEY, result TEXT NOT NULL);
@@ -50,7 +53,7 @@ def check(condition, why):
 
 
 def validate(pack):
-    check(isinstance(pack, dict) and pack.get("kind") in KINDS, "kind 应为真实作品或原创草图")
+    check(isinstance(pack, dict) and pack.get("kind") in KINDS, "kind 应为真实作品、AI作品或原创草图")
     for field in ("topic", "theme"):
         check(isinstance(pack.get(field), str) and pack[field].strip(), f"缺少 {field}")
     items = pack.get("items")
@@ -234,7 +237,7 @@ def plan(db, day):
                            rated=report(db, d)["rated"]))
     if recent and recent[0]["day"] == day:
         return dict(day=day, existing=report(db, day), recent=recent)
-    kind = KINDS[1] if recent and recent[0]["kind"] == KINDS[0] else KINDS[0]
+    kind = KINDS[(KINDS.index(recent[0]["kind"]) + 1) % len(KINDS)] if recent else KINDS[0]
     return dict(day=day, kind=kind, recent=recent, axes=AXES)
 
 
@@ -312,6 +315,39 @@ def feedback(db, trial_id, verdict, quote):
     return lesson_state(db, found[0])
 
 
+def compare(db, trial_id, day, candidate, baseline):
+    row = db.execute("SELECT l.topic FROM trials t JOIN lessons l ON t.lesson=l.id WHERE t.id=?",
+                     (trial_id,)).fetchone()
+    check(row, "找不到生图试验")
+    pack = current(db, day)
+    check(pack["topic"] == row[0], "对比需要同题材")
+    check(candidate in SLOTS and len(candidate) == 1 and baseline in SLOTS and len(baseline) == 1
+          and candidate != baseline, "请指定两个不同图号")
+    scores = {x["slot"]: x["score"] for x in pack["items"]}
+    check(scores[candidate] is not None and scores[baseline] is not None, "两张图都需用户评分")
+    rev = revision(db, day)
+    db.execute("INSERT OR IGNORE INTO comparisons(trial,day,candidate,baseline,revision) VALUES(?,?,?,?,?)",
+               (trial_id, day, candidate, baseline, rev))
+    return dict(trial=trial_id, day=day, candidate=candidate, baseline=baseline,
+                scores=[scores[candidate], scores[baseline]],
+                difference=round(scores[candidate] - scores[baseline], 2),
+                caution="分差是观察结果，仍需检查其他变化和用户说明")
+
+
+def comparisons(db, topic):
+    result = []
+    for trial_id, day, a, b, rev in db.execute(
+        "SELECT c.trial,c.day,c.candidate,c.baseline,c.revision FROM comparisons c "
+        "JOIN trials t ON t.id=c.trial JOIN lessons l ON l.id=t.lesson "
+        "WHERE l.topic=? ORDER BY c.id DESC LIMIT 12", (topic,)):
+        if rev == revision(db, day):
+            pack = current(db, day)
+            scores = {x["slot"]: x["score"] for x in pack["items"]}
+            result.append(dict(trial=trial_id, day=day, candidate=a, baseline=b,
+                               difference=round(scores[a] - scores[b], 2)))
+    return result
+
+
 def guide(db, topic):
     rows = db.execute("SELECT result FROM models ORDER BY topic")
     profiles = [json.loads(row[0]) for row in rows]
@@ -335,6 +371,7 @@ def guide(db, topic):
                         "ON t.lesson=l.id WHERE l.topic=? ORDER BY t.id DESC LIMIT 6", (topic,))
     return dict(lessons=active[:12], stop=blocked[:8], reread=sorted(stale - {s["day"] for s in active}),
                 recent_trials=[dict(trial=k, lesson=l, output=o, observed=a) for k,l,o,a in recent],
+                comparisons=comparisons(db, topic),
                 model=model)
 
 
@@ -362,6 +399,11 @@ def main():
     review.add_argument("trial", type=int)
     review.add_argument("verdict", choices=("支持", "否定", "不确定"))
     review.add_argument("quote")
+    cmp_cmd = sub.add_parser("compare")
+    cmp_cmd.add_argument("trial", type=int)
+    cmp_cmd.add_argument("day")
+    cmp_cmd.add_argument("candidate", choices=list(SLOTS))
+    cmp_cmd.add_argument("baseline", choices=list(SLOTS))
     args = cli.parse_args()
     os.umask(0o077)
     try:
@@ -369,7 +411,7 @@ def main():
         db = sqlite3.connect(args.home / "ratings.sqlite3", timeout=10)
         db.executescript(DDL)
         with db:
-            if args.action in ("rate", "register", "learn", "trial", "feedback"):
+            if args.action in ("rate", "register", "learn", "trial", "feedback", "compare"):
                 db.execute("BEGIN IMMEDIATE")
             else:
                 db.execute("BEGIN")
@@ -377,6 +419,9 @@ def main():
                 result = guide(db, args.topic)
             elif args.action == "trial":
                 result = trial(db, args.lesson, args.output, args.applied)
+            elif args.action == "compare":
+                result = compare(db, args.trial, date.fromisoformat(args.day).isoformat(),
+                                 args.candidate, args.baseline)
             elif args.action == "feedback":
                 result = feedback(db, args.trial, args.verdict, args.quote)
             else:
