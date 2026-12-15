@@ -16,6 +16,7 @@ TZ = timezone(timedelta(hours=8))
 HOME = Path.home() / ".codex" / "visual-art-direction"
 SLOTS = "ABCD"
 KINDS = ("真实作品", "AI作品", "原创草图")
+PACK_KINDS = KINDS + ("混合作品",)
 AXES = {
     "重心": ("居中", "偏置"), "动线": ("平直", "斜向"),
     "留白": ("紧凑", "疏朗"), "层次": ("平面", "纵深"),
@@ -53,7 +54,7 @@ def check(condition, why):
 
 
 def validate(pack):
-    check(isinstance(pack, dict) and pack.get("kind") in KINDS, "kind 应为真实作品、AI作品或原创草图")
+    check(isinstance(pack, dict) and pack.get("kind") in PACK_KINDS, "kind 应为真实作品、AI作品、原创草图或混合作品")
     for field in ("topic", "theme"):
         check(isinstance(pack.get(field), str) and pack[field].strip(), f"缺少 {field}")
     items = pack.get("items")
@@ -231,16 +232,22 @@ def train(db, topic, concept=None):
                 suggest=[{x["axis"]: x["use"]} for x in evidence if x["use"]][:3])
 
 
+def batch_day(raw):
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:~([2-9]))?", raw)
+    check(match, "批次格式应为 YYYY-MM-DD 或 YYYY-MM-DD~2")
+    return date.fromisoformat(match[1]).isoformat() + ("~" + match[2] if match[2] else "")
+
+
 def plan(db, day):
     recent = []
     for d, data in db.execute("SELECT day,content FROM packs WHERE day<=? ORDER BY day DESC LIMIT 14",
-                              (day,)):
+                              (day + "~z",)):
         pack = json.loads(data)
         recent.append(dict(day=d, kind=pack["kind"], theme=pack["theme"], topic=pack["topic"],
                            rated=report(db, d)["rated"]))
-    if recent and recent[0]["day"] == day:
-        return dict(day=day, existing=report(db, day), recent=recent)
-    kind = KINDS[(KINDS.index(recent[0]["kind"]) + 1) % len(KINDS)] if recent else KINDS[0]
+    if recent and recent[0]["day"].split("~")[0] == day:
+        return dict(day=day, existing=report(db, recent[0]["day"]), recent=recent)
+    kind = KINDS[(KINDS.index(recent[0]["kind"]) + 1) % len(KINDS)] if recent and recent[0]["kind"] in KINDS else KINDS[0]
     return dict(day=day, kind=kind, recent=recent, axes=AXES)
 
 
@@ -437,12 +444,12 @@ def main():
             elif args.action == "trial":
                 result = trial(db, args.lesson, args.output, args.applied)
             elif args.action == "compare":
-                result = compare(db, args.trial, date.fromisoformat(args.day).isoformat(),
+                result = compare(db, args.trial, batch_day(args.day),
                                  args.candidate, args.baseline)
             elif args.action == "feedback":
                 result = feedback(db, args.trial, args.verdict, args.quote)
             else:
-                d = date.fromisoformat(args.day).isoformat()
+                d = batch_day(args.day)
                 if args.action == "register":
                     register(db, d, read_payload(args.file))
                     result = report(db, d)
